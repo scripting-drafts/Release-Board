@@ -55,6 +55,10 @@ function statusKind(value) {
   return "";
 }
 
+function launchpadLabel(value) {
+  return String(value || "").toLowerCase() === "missing" ? "unpublished" : value;
+}
+
 function worktreeHealth(root) {
   if (!root || !root.isGit) return "bad";
   return root.clean ? "good" : "warn";
@@ -840,13 +844,13 @@ function renderLaunchpad() {
       seriesCell.append(seriesWrap);
       tr.append(seriesCell);
       tr.append(h("td", "mono nowrap", row.publishedVersion || "—"));
-      tr.append(h("td", "nowrap", pill(row.uploadState, statusKind(row.uploadState))));
+      tr.append(h("td", "nowrap", pill(launchpadLabel(row.uploadState), statusKind(row.uploadState))));
       const buildPill = pill(row.buildState || "—", statusKind(row.buildState));
       if (row.builds?.length) {
         buildPill.title = row.builds.map((item) => `${item.arch}: ${item.state}`).join("\n");
       }
       tr.append(h("td", "nowrap", buildPill));
-      tr.append(h("td", "nowrap", pill(row.state, statusKind(row.state))));
+      tr.append(h("td", "nowrap", pill(launchpadLabel(row.state), statusKind(row.state))));
       const links = h("td", "split nowrap");
       if (row.dscUrl) links.append(externalLink("dsc", row.dscUrl));
       if (row.sourceUrl) links.append(externalLink("PPA", row.sourceUrl));
@@ -1974,7 +1978,7 @@ async function main() {
     loadPipelineStatus();
   });
 
-  beginLoading();
+  beginLoading("Initializing");
   renderLoading();
   setView(state.userNavigated ? state.view : "overview");
   try {
