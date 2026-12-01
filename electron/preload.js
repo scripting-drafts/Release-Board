@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld("releaseBoard", {
   cancelTask: (id) => ipcRenderer.invoke("task:cancel", id),
   pauseTask: (id) => ipcRenderer.invoke("task:pause", id),
   resumeTask: (id) => ipcRenderer.invoke("task:resume", id),
+  stateUsage: () => ipcRenderer.invoke("state:usage"),
+  flushState: (options = {}) => ipcRenderer.invoke("state:flush", options),
   pipelineStatus: (options = {}) => ipcRenderer.invoke("pipeline:status", options),
   repairPreview: (options = {}) => ipcRenderer.invoke("repair:preview", options),
   resolveConflicts: (options = {}) => ipcRenderer.invoke("pipeline:resolve", options),

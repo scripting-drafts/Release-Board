@@ -482,6 +482,17 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle("state:usage", async () => cli(["flush", "--dry-run", "--json"], 120000));
+
+  ipcMain.handle("state:flush", async (_event, options = {}) => {
+    if (running.size > 0) {
+      return { ok: false, error: "stop running tasks before flushing local state" };
+    }
+    const args = ["flush", "--yes", "--json"];
+    if (options.keepPending) args.push("--keep-pending");
+    return cli(args, 300000);
+  });
+
   ipcMain.handle("pipeline:status", async (_event, options = {}) => {
     const config = await getConfig();
     const root = validateRoot(options.root, config);

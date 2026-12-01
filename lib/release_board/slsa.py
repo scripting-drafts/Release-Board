@@ -208,7 +208,11 @@ def create_attestation(
     }
 
 
-def verify_attestation(attestation: Path, artifacts: list[Path] | None = None) -> dict[str, Any]:
+def verify_attestation(
+    attestation: Path,
+    artifacts: list[Path] | None = None,
+    allow_missing: bool = False,
+) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     result: dict[str, Any] = {"ok": False, "signed": False, "checks": checks, "statement": None}
     path = Path(attestation)
@@ -262,7 +266,13 @@ def verify_attestation(attestation: Path, artifacts: list[Path] | None = None) -
                 }
             )
         else:
-            checks.append({"name": f"subject:{name}", "ok": False, "detail": "artifact not available"})
+            checks.append(
+                {
+                    "name": f"subject:{name}",
+                    "ok": bool(allow_missing),
+                    "detail": "not retained locally" if allow_missing else "artifact not available",
+                }
+            )
 
     signatures = envelope.get("signatures") or []
     result["signed"] = bool(signatures)

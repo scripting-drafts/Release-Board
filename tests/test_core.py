@@ -40,7 +40,8 @@ from release_board.release import (  # noqa: E402
     resign_tag,
     tag_status,
 )
-from release_board.trace import append_event, read_ledger  # noqa: E402
+from release_board.state import flush_state, prune_uploaded_build  # noqa: E402
+from release_board.trace import append_event, read_ledger, verify_entry  # noqa: E402
 from release_board.util import git_out, parse_dpkg_changelog, run, series_version, split_version  # noqa: E402
 
 
@@ -783,6 +784,121 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0]["package"], "demo")
             self.assertEqual(run(["git", "log", "-1", "--format=%s"], cwd=repo).stdout.strip().split(":")[0], "release")
+
+
+class StateTests(unittest.TestCase):
+    def _fixture(self, tmp: str) -> tuple[Path, dict[str, str]]:
+        base = Path(tmp) / "release-board"
+        for version in ("1.0-0ubuntu1~noble1", "2.0-0ubuntu1~noble1"):
+            series = base / "builds" / "demo" / version / "noble"
+            series.mkdir(parents=True)
+            (series / "demo_source.changes").write_text(version, encoding="utf-8")
+        (base / "diffs" / "demo").mkdir(parents=True)
+        (base / "diffs" / "demo" / "tree.txt").write_text("diff\n", encoding="utf-8")
+        (base / "pipelines").mkdir(parents=True)
+        (base / "pipelines" / "done.json").write_text('{"status": "completed"}', encoding="utf-8")
+        (base / "pipelines" / "live.json").write_text('{"status": "running"}', encoding="utf-8")
+        (base / "pipelines" / "broken.json").write_text("{", encoding="utf-8")
+        (base / "stray.txt").write_text("misc\n", encoding="utf-8")
+        ledger = Path(tmp) / "ledger.jsonl"
+        ledger.write_text(
+            json.dumps(
+                {
+                    "event": "uploaded",
+                    "package": "demo",
+                    "version": "1.0-0ubuntu1~noble1",
+                    "series": "noble",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return base, {"ledgerPath": str(ledger), "ledgerRepo": tmp}
+
+    def test_keep_pending_removes_only_consumed_builds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, config = self._fixture(tmp)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                result = flush_state(keep_pending=True, config=config)
+            self.assertTrue(result["ok"])
+            self.assertFalse((base / "builds" / "demo" / "1.0-0ubuntu1~noble1").exists())
+            self.assertTrue((base / "builds" / "demo" / "2.0-0ubuntu1~noble1" / "noble").is_dir())
+            self.assertFalse((base / "diffs").exists())
+            self.assertFalse((base / "pipelines" / "done.json").exists())
+            self.assertTrue((base / "pipelines" / "live.json").exists())
+            self.assertTrue((base / "pipelines" / "broken.json").exists())
+            self.assertFalse((base / "stray.txt").exists())
+            self.assertGreater(result["removedBytes"], 0)
+            self.assertTrue(any(item["reason"] == "not uploaded yet" for item in result["kept"]))
+
+    def test_dry_run_leaves_state_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, config = self._fixture(tmp)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                result = flush_state(keep_pending=True, dry_run=True, config=config)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["dryRun"])
+            self.assertTrue((base / "builds" / "demo" / "1.0-0ubuntu1~noble1" / "noble").is_dir())
+            self.assertTrue((base / "diffs").exists())
+
+    def test_prune_uploaded_build_removes_only_its_series(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, _config = self._fixture(tmp)
+            changes = base / "builds" / "demo" / "2.0-0ubuntu1~noble1" / "noble" / "demo_source.changes"
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                result = prune_uploaded_build(changes)
+            self.assertTrue(result["pruned"])
+            self.assertFalse((base / "builds" / "demo" / "2.0-0ubuntu1~noble1").exists())
+            self.assertTrue((base / "builds" / "demo" / "1.0-0ubuntu1~noble1" / "noble").is_dir())
+
+    def test_prune_uploaded_build_ignores_outside_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside.changes"
+            outside.write_text("source\n", encoding="utf-8")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                result = prune_uploaded_build(outside)
+            self.assertFalse(result["pruned"])
+            self.assertTrue(outside.is_file())
+
+    def test_uploaded_entry_allows_pruned_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            entry = {
+                "event": "uploaded",
+                "package": "demo",
+                "version": "1.0-0ubuntu1~noble1",
+                "baseVersion": "1.0",
+                "series": "noble",
+                "root": str(root),
+                "commit": "abc123",
+                "changes": str(Path(tmp) / "missing.changes"),
+                "changesSha256": "0" * 64,
+                "slsa": {"attestation": str(Path(tmp) / "missing.intoto.jsonl")},
+            }
+            config = {"profiles": {}, "ledgerPath": str(Path(tmp) / "ledger.jsonl")}
+            with patch("release_board.launchpad.observe", return_value={}):
+                with patch(
+                    "release_board.launchpad.status_for",
+                    return_value={"publishedVersion": entry["version"], "buildState": "built"},
+                ):
+                    relaxed = verify_entry(entry, config)
+                    strict = verify_entry(entry, config, require_artifacts=True)
+            relaxed_checks = {item["name"]: item for item in relaxed["checks"]}
+            strict_checks = {item["name"]: item for item in strict["checks"]}
+            self.assertTrue(relaxed_checks["changes-file"]["ok"])
+            self.assertIn("pruned", relaxed_checks["changes-file"]["detail"])
+            self.assertFalse(strict_checks["changes-file"]["ok"])
+            self.assertFalse(relaxed["ok"])
+
+    def test_full_flush_empties_state_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, config = self._fixture(tmp)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                result = flush_state(keep_pending=False, config=config)
+            self.assertTrue(result["ok"])
+            self.assertTrue(base.is_dir())
+            self.assertEqual(list(base.iterdir()), [])
 
 
 class BoardTests(unittest.TestCase):

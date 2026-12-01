@@ -1,3 +1,13 @@
+release-board (0.1.6) jammy; urgency=medium
+
+  * Changes since the previous release:
+    - Flush local build, diff and pipeline state from the CLI and Settings
+    - Prune transient build trees after successful source and binary builds
+    - Remove each build series directory after its source upload succeeds
+    - Accept pruned artifacts during trace verification
+
+ -- scripting-drafts <12766134+scripting-drafts@users.noreply.github.com>  Tue, 01 Dec 2026 11:23:55 +0100
+
 release-board (0.1.5) jammy; urgency=medium
 
   * Changes since the previous release:

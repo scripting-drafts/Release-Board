@@ -21,6 +21,8 @@ const state = {
   resignPreviewing: false,
   tagStatus: {},
   tagStatusLoading: {},
+  stateUsage: null,
+  stateLoading: false,
   gitRefreshing: false,
   userNavigated: false,
   loading: [],
@@ -1489,6 +1491,74 @@ function isHttpUrl(value) {
   }
 }
 
+function formatBytes(value) {
+  let amount = Math.max(0, Number(value) || 0);
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let index = 0;
+  while (amount >= 1024 && index < units.length - 1) {
+    amount /= 1024;
+    index += 1;
+  }
+  return index === 0 ? `${Math.round(amount)} B` : `${amount.toFixed(1)} ${units[index]}`;
+}
+
+function stateUsageView(usage) {
+  const wrap = h("div", "stack");
+  wrap.append(h("div", "mono small", usage.stateDir));
+  wrap.append(
+    kv(
+      (usage.categories || []).map((category) => [
+        category.name,
+        `${formatBytes(category.bytes)} · ${category.files} files`,
+      ])
+    )
+  );
+  wrap.append(h("div", "muted small", `Total ${formatBytes(usage.totalBytes)} in ${usage.totalFiles} files`));
+  return wrap;
+}
+
+async function loadStateUsage() {
+  if (state.stateLoading) return;
+  if (!document.getElementById("settings-state")) return;
+  state.stateLoading = true;
+  try {
+    const result = await api.stateUsage();
+    const box = document.getElementById("settings-state");
+    if (!box) return;
+    if (!result.ok || !result.data) {
+      clear(box);
+      box.append(h("div", "issue bad", result.error || "could not read local state"));
+      return;
+    }
+    state.stateUsage = result.data;
+    clear(box);
+    box.append(stateUsageView(result.data));
+  } finally {
+    state.stateLoading = false;
+  }
+}
+
+function flushLocalState(keepPending) {
+  const directory = state.stateUsage?.stateDir || "~/.local/state/release-board";
+  const message = keepPending
+    ? `Deletes uploaded build trees, diff exports and completed pipeline snapshots under ${directory}. Builds that were not uploaded yet are kept.`
+    : `Deletes every build tree, diff export and pipeline snapshot under ${directory}, including builds that were not uploaded yet. The ledger and signed attestations stay in the repository.`;
+  openDialog({
+    title: "Flush local state?",
+    message,
+    confirmLabel: keepPending ? "Flush uploaded builds" : "Flush everything",
+    onConfirm: async () => {
+      const result = await api.flushState({ keepPending });
+      if (!result.ok || !result.data) {
+        notice(result.error || "could not flush local state", true);
+        return;
+      }
+      notice(`Flushed ${formatBytes(result.data.removedBytes)} of local state.`);
+      await loadStateUsage();
+    },
+  });
+}
+
 function renderSettings() {
   const node = document.getElementById("view-settings");
   clear(node);
@@ -1704,8 +1774,29 @@ function renderSettings() {
   );
   identityCard.append(actions);
 
-  node.append(rootCard, hostCard, deploymentCard, identityCard);
+  const stateCard = h("div", "card");
+  stateCard.append(h("h3", "", "Local state"));
+  stateCard.append(
+    h(
+      "div",
+      "card-sub",
+      "Build trees, diff exports and pipeline snapshots. The ledger and signed attestations are kept in the repository."
+    )
+  );
+  const stateBox = h("div", "stack card-block");
+  stateBox.id = "settings-state";
+  stateBox.append(h("div", "muted small", "Calculating local state…"));
+  stateCard.append(stateBox);
+  const stateActions = h("div", "toolbar card-block");
+  stateActions.append(
+    button("Flush uploaded builds", "ghost", () => flushLocalState(true)),
+    button("Flush everything", "danger", () => flushLocalState(false))
+  );
+  stateCard.append(stateActions);
+
+  node.append(rootCard, hostCard, deploymentCard, identityCard, stateCard);
   refreshRootChoices();
+  loadStateUsage();
 }
 
 function rootEditRow(name, path, remote = "origin", host = "github", deployment = "launchpad") {

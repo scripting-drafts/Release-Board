@@ -130,12 +130,21 @@ def _find_root(package: str, config: dict[str, Any], recorded: str = "") -> Path
     return None
 
 
-def verify_entry(entry: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+def verify_entry(
+    entry: dict[str, Any],
+    config: dict[str, Any],
+    require_artifacts: bool = False,
+) -> dict[str, Any]:
     package = str(entry.get("package", ""))
     version = str(entry.get("version", ""))
     base = str(entry.get("baseVersion", ""))
     series = str(entry.get("series", ""))
     root = _find_root(package, config, str(entry.get("root", "")))
+    relaxed_artifacts = not require_artifacts and entry.get("event") in {
+        "uploaded",
+        "published",
+        "verified",
+    }
     checks: list[dict[str, Any]] = []
 
     def check(name: str, ok: bool, detail: str = "") -> None:
@@ -167,7 +176,13 @@ def verify_entry(entry: dict[str, Any], config: dict[str, Any]) -> dict[str, Any
             continue
         path = Path(path_text)
         if not path.is_file():
-            check(f"{label}-file", False, "not present on this host")
+            check(
+                f"{label}-file",
+                relaxed_artifacts,
+                "not retained locally (pruned after upload)"
+                if relaxed_artifacts
+                else "not present on this host",
+            )
             continue
         actual = sha256_file(path)
         check(f"{label}-sha256", actual == expected, f"{actual[:16]}… vs {expected[:16]}…")
@@ -210,7 +225,11 @@ def verify_entry(entry: dict[str, Any], config: dict[str, Any]) -> dict[str, Any
             value = entry.get(key)
             if value:
                 subject_paths.append(Path(str(value)))
-        verification = verify_attestation(attestation, subject_paths)
+        verification = verify_attestation(
+            attestation,
+            subject_paths,
+            allow_missing=relaxed_artifacts,
+        )
         for item in verification.get("checks", []):
             checks.append({"name": f"slsa:{item['name']}", "ok": item["ok"], "detail": item["detail"]})
         check("slsa-signed", bool(verification.get("signed")), "DSSE signature")
@@ -233,14 +252,21 @@ def verify_entry(entry: dict[str, Any], config: dict[str, Any]) -> dict[str, Any
     }
 
 
-def verify_all(config: dict[str, Any] | None = None) -> dict[str, Any]:
+def verify_all(
+    config: dict[str, Any] | None = None,
+    require_artifacts: bool = False,
+) -> dict[str, Any]:
     config = config or load_config()
     entries = read_ledger(config)
     latest = _latest(entries)
-    results = [verify_entry(entry, config) for entry in latest]
+    results = [
+        verify_entry(entry, config, require_artifacts=require_artifacts)
+        for entry in latest
+    ]
     return {
         "entries": len(entries),
         "latest": len(latest),
+        "requireArtifacts": require_artifacts,
         "ok": all(item["ok"] for item in results) if results else True,
         "results": results,
     }

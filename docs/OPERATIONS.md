@@ -135,6 +135,7 @@ bin/release-board upload-latest --root ~/QA-Sentinels
 bin/release-board pipeline --root ~/QA-Sentinels
 bin/release-board watch --root ~/QA-Sentinels --once
 bin/release-board trace --verify
+bin/release-board flush --keep-pending
 bin/release-board slsa --attestation <file.intoto.jsonl> --artifact <artifact>
 ```
 
@@ -161,10 +162,36 @@ Each source build writes a signed SLSA v1 attestation to
 authoritative provenance; `.slsa.json` is the readable statement. Upload and
 `trace --verify` validate its signature, predicate type and subject hashes.
 
+## Local state
+
+Build artifacts, diff exports and pipeline snapshots live under
+`~/.local/state/release-board`. The durable evidence is the ledger, the signed
+tags and the signed SLSA attestations; the build directory is a working area.
+Keep a build only until its `.changes` file has been uploaded. A successful
+build prunes its transient `src/` tree and `source.tar`; the `.changes`,
+`.dsc`, `.buildinfo`, tarball and attestation remain for upload. A successful
+upload then removes that build's series directory automatically; failed
+uploads keep it for retry.
+
+```bash
+release-board flush --keep-pending   # uploaded builds, diffs, completed pipelines
+release-board flush --yes            # every build and snapshot, pending included
+release-board flush --dry-run        # report usage without deleting
+```
+
+Both modes remove diff exports. `--keep-pending` keeps any build the ledger
+does not prove uploaded or published, plus pipeline state that still needs
+attention. Uploaded builds are already pruned automatically, so flush is
+mainly for old state and diff exports. `trace --verify` accepts missing local
+artifacts for uploaded and published entries; use `--strict-artifacts` to
+require every recorded file on this host.
+
 ## Recovery
 
 - A failed build leaves its artifacts under
   `~/.local/state/release-board/builds/<package>/<version>/<series>/`.
+- A successful build keeps only upload evidence there; use
+  `release-board flush --keep-pending` to reclaim uploaded trees.
 - A rejected upload is retried with a new revision; do not reuse a `.changes`
   file.
 - The ledger is append-only. To investigate, read it with `trace --json`; do

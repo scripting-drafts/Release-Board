@@ -92,6 +92,15 @@ class SlsaTests(unittest.TestCase):
             self.assertTrue(names[f"subject:{artifact.name}"]["ok"])
             self.assertFalse(verification["signed"])
 
+            artifact.unlink()
+            missing = verify_attestation(Path(meta["attestation"]), [])
+            missing_names = {item["name"]: item for item in missing["checks"]}
+            self.assertFalse(missing_names[f"subject:{artifact.name}"]["ok"])
+            relaxed = verify_attestation(Path(meta["attestation"]), [], allow_missing=True)
+            relaxed_names = {item["name"]: item for item in relaxed["checks"]}
+            self.assertTrue(relaxed_names[f"subject:{artifact.name}"]["ok"])
+            self.assertIn("not retained", relaxed_names[f"subject:{artifact.name}"]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

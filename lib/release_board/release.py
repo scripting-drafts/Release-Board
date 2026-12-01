@@ -19,6 +19,7 @@ from .launchpad import observe, status_for
 from .packaging import inspect_package
 from . import __version__
 from .slsa import create_attestation, verify_attestation
+from .state import prune_uploaded_build
 from .trace import read_ledger, record_build, record_published, record_upload
 from .util import (
     APP_ROOT,
@@ -1023,6 +1024,15 @@ def resign_tag(
     return {"ok": True, "action": "resigned", **details}
 
 
+def _prune_worktree(src: Path, work: Path) -> None:
+    """Drop the extracted tree and source tarball after a successful build."""
+    shutil.rmtree(src, ignore_errors=True)
+    try:
+        (work / "source.tar").unlink()
+    except OSError:
+        pass
+
+
 def _rewrite_changelog(path: Path, package: str, version: str, series: str) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
     if not lines:
@@ -1286,6 +1296,7 @@ def build_source(
                     raise RuntimeError("SLSA attestation signing failed")
                 record["slsa"] = store_attestation(attestation, config)
                 record_build(record, config, commit=False)
+                _prune_worktree(src, work)
                 results.append({"ok": True, "series": series, "record": record, "output": (proc.stdout + proc.stderr).strip()})
             else:
                 results.append(
@@ -1461,6 +1472,8 @@ def build_binary(
             key="",
             build_type="https://github.com/scripting-drafts/Release-Board/slsa/debian-binary/v1",
         )
+        if proc.returncode == 0:
+            _prune_worktree(src, work)
         return {
             "ok": proc.returncode == 0,
             "package": provenance["package"],
@@ -1581,6 +1594,7 @@ def upload(
             config,
             commit=True,
         )
+        result["pruned"] = prune_uploaded_build(changes)
     return result
 
 

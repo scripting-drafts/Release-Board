@@ -32,6 +32,7 @@ from .launchpad import observe, summary as launchpad_summary
 from .packaging import inspect_package, inspect_packages
 from .pipeline import pipeline_status, release_pipeline
 from .slsa import verify_attestation
+from .state import flush_state, human_bytes, state_usage
 from .release import (
     build_binary,
     build_source,
@@ -225,7 +226,7 @@ def cmd_launchpad(args: argparse.Namespace) -> int:
 def cmd_trace(args: argparse.Namespace) -> int:
     config = load_config()
     if args.verify:
-        payload = verify_all(config)
+        payload = verify_all(config, require_artifacts=args.strict_artifacts)
     else:
         entries = read_ledger(config)
         payload = {"entries": len(entries), "latest": entries[-20:], "ledger": str(ledger_file(config))}
@@ -597,6 +598,74 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0 if payload.get("ok") else 1
 
 
+def _print_state_usage(usage: dict[str, Any]) -> None:
+    print(
+        f"state:   {usage['stateDir']} · {human_bytes(usage['totalBytes'])} "
+        f"in {usage['totalFiles']} files"
+    )
+    for category in usage["categories"]:
+        if not category["present"] and category["name"] != "other":
+            continue
+        print(
+            f"  {category['name']:<10} {human_bytes(category['bytes']):>9} · "
+            f"{category['files']} files"
+        )
+
+
+def cmd_flush(args: argparse.Namespace) -> int:
+    config = load_config()
+    if args.json and not args.yes and not args.dry_run:
+        print(json.dumps({"ok": False, "error": "flush requires --yes or --dry-run with --json"}, indent=2))
+        return 1
+    if not args.yes and not args.dry_run:
+        _print_state_usage(state_usage())
+        scope = "uploaded builds" if args.keep_pending else "all builds, diffs and pipeline state"
+        answer = input(f"Flush {scope} under the state directory? [y/N] ").strip().lower()
+        if answer not in {"y", "yes"}:
+            print("aborted")
+            return 1
+    payload = flush_state(
+        keep_pending=bool(args.keep_pending),
+        dry_run=bool(args.dry_run),
+        config=config,
+    )
+    if args.json:
+        _print(payload, True)
+        return 0 if payload["ok"] else 1
+    label = "would remove" if payload["dryRun"] else "removed"
+    print(f"state:   {payload['stateDir']}")
+    print(f"{label}: {human_bytes(payload['removedBytes'])} in {payload['removedFiles']} files")
+    removed_by_category: dict[str, dict[str, int]] = {}
+    for item in payload["removed"]:
+        bucket = removed_by_category.setdefault(item["category"], {"bytes": 0, "entries": 0})
+        bucket["bytes"] += int(item["bytes"])
+        bucket["entries"] += 1
+    for category in sorted(removed_by_category):
+        bucket = removed_by_category[category]
+        print(
+            f"  {category:<10} {human_bytes(bucket['bytes']):>9} · "
+            f"{bucket['entries']} entries"
+        )
+    if payload["kept"]:
+        kept_by_reason: dict[str, dict[str, int]] = {}
+        for item in payload["kept"]:
+            bucket = kept_by_reason.setdefault(item["reason"], {"bytes": 0, "entries": 0})
+            bucket["bytes"] += int(item["bytes"])
+            bucket["entries"] += 1
+        print(f"kept:    {human_bytes(payload['keptBytes'])}")
+        for reason in sorted(kept_by_reason):
+            bucket = kept_by_reason[reason]
+            print(
+                f"  {reason}: {human_bytes(bucket['bytes'])} · "
+                f"{bucket['entries']} entries"
+            )
+    for error in payload["errors"]:
+        print(f"  ERROR: {error}", file=sys.stderr)
+    if payload["dryRun"]:
+        print("dry run: nothing was removed")
+    return 0 if payload["ok"] else 1
+
+
 def cmd_workspace(args: argparse.Namespace) -> int:
     config = load_config()
     entries = roots(config)
@@ -650,6 +719,7 @@ def _zed_tasks(cli: Path) -> list[dict[str, Any]]:
         {"label": "Release: packaging inspect", "command": f"{python} {cli} pkg --root {root}", "reveal": "no_focus"},
         {"label": "Release: launchpad", "command": f"{python} {cli} launchpad --refresh", "reveal": "no_focus"},
         {"label": "Release: trace verify", "command": f"{python} {cli} trace --verify", "reveal": "no_focus"},
+        {"label": "Release: flush local state", "command": f"{python} {cli} flush --keep-pending"},
         {"label": "Release: build local .deb", "command": f"{python} {cli} build-binary --root {root}"},
         {"label": "Release: build source (all series)", "command": f"{python} {cli} build-source --root {root}"},
         {"label": "Release: push main and tag", "command": f"{python} {cli} push-release --root {root}"},
@@ -729,6 +799,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("trace", cmd_trace, "show or verify release traceability")
     p.add_argument("--verify", action="store_true")
+    p.add_argument(
+        "--strict-artifacts",
+        action="store_true",
+        help="fail when uploaded build artifacts were pruned locally",
+    )
 
     p = add("board", cmd_board, "render the release board")
     p.add_argument("--refresh", action="store_true")
@@ -837,6 +912,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=10800)
     p.add_argument("--interval", type=int, default=60)
     p.add_argument("--once", action="store_true", help="check publication once and exit")
+
+    p = add("flush", cmd_flush, "remove local build, diff and pipeline state")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.add_argument("--dry-run", action="store_true", help="report usage without removing anything")
+    p.add_argument(
+        "--keep-pending",
+        action="store_true",
+        help="keep builds not yet uploaded and pipeline state that still needs attention",
+    )
 
     p = add("workspace", cmd_workspace, "open configured roots as Zed projects")
     p.add_argument("--dry-run", action="store_true")
