@@ -6,7 +6,7 @@ release-board (0.1.6) jammy; urgency=medium
     - Remove each build series directory after its source upload succeeds
     - Accept pruned artifacts during trace verification
 
- -- Gerard Sala creative.gsp@gmail.com  Tue, 01 Dec 2026 11:23:55 +0100
+ -- Gerard Sala <creative.gsp@gmail.com>  Tue, 01 Dec 2026 11:23:55 +0100
 
 release-board (0.1.5) jammy; urgency=medium
 
